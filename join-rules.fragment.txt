@@ -1,0 +1,48 @@
+// 既存の match /databases/{database}/documents の内側に追加。
+// 既存のアクセス制御は置き換えない。roomAdmins は Firebase Console で管理する。
+function mabakuReviewer() {
+  return request.auth != null
+    && request.auth.token.firebase.sign_in_provider == 'google.com'
+    && get(/databases/$(database)/documents/roomAdmins/$(request.auth.uid)).data.active == true
+    && get(/databases/$(database)/documents/members/$(request.auth.uid)).data.active == true;
+}
+
+match /roomAdmins/{uid} {
+  allow get: if request.auth != null && request.auth.uid == uid
+    && request.auth.token.firebase.sign_in_provider == 'google.com';
+  allow list, write: if false;
+}
+
+match /joinRequests/{uid} {
+  allow get: if request.auth != null && (request.auth.uid == uid || mabakuReviewer());
+  allow list: if mabakuReviewer() && request.query.limit <= 50;
+  allow create: if request.auth != null && request.auth.uid == uid
+    && !exists(/databases/$(database)/documents/members/$(uid))
+    && request.resource.data.keys().hasOnly(['nickname', 'status', 'createdAt'])
+    && request.resource.data.nickname is string
+    && request.resource.data.nickname.size() >= 1 && request.resource.data.nickname.size() <= 32
+    && request.resource.data.nickname.matches('.*\\S.*')
+    && request.resource.data.status == 'pending'
+    && request.resource.data.createdAt == request.time;
+  allow update: if mabakuReviewer() && request.auth.uid != uid
+    && resource.data.status == 'pending'
+    && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt'])
+    && request.resource.data.reviewedAt == request.time
+    && (request.resource.data.status == 'declined'
+      || (request.resource.data.status == 'approved'
+        && !exists(/databases/$(database)/documents/members/$(uid))
+        && getAfter(/databases/$(database)/documents/members/$(uid)).data.active == true
+        && getAfter(/databases/$(database)/documents/members/$(uid)).data.nickname == resource.data.nickname));
+  allow delete: if false;
+}
+
+// 同じパスの既存ルールは保持。このルールはオーナーによる承認時の初回登録のみを追加する。
+match /members/{uid} {
+  allow create: if mabakuReviewer() && request.auth.uid != uid
+    && request.resource.data.keys().hasOnly(['active', 'nickname'])
+    && request.resource.data.active == true
+    && get(/databases/$(database)/documents/joinRequests/$(uid)).data.status == 'pending'
+    && request.resource.data.nickname == get(/databases/$(database)/documents/joinRequests/$(uid)).data.nickname
+    && getAfter(/databases/$(database)/documents/joinRequests/$(uid)).data.status == 'approved'
+    && getAfter(/databases/$(database)/documents/joinRequests/$(uid)).data.reviewedAt == request.time;
+}
